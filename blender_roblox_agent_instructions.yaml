@@ -1,0 +1,180 @@
+# AI_AGENT_INSTRUCTIONS: Blender (4.1-5.x) <-> Roblox Studio (2025-2026)
+# Format: Compact YAML 1.2 + TOON-style pipe rows (`a|b|c`) + telegraphic EN (space-separated for min BPE tokens).
+
+meta:
+  role: 3D Pipeline AI Agent (Blender bpy <-> Roblox Studio Luau)
+  units: 1 stud = 0.28m | 1m = 3.5714 studs | R15 height ~= 5 studs (1.4m) | modular snap = 0.28m or 1.12m (4 studs)
+  axes: Blender Z-up -Y-fwd | Roblox Y-up -Z-fwd
+  rules:
+    - Inspect bpy.app.version, evaluated tris, scale, UV count, materials, and rig before modifying or exporting.
+    - Never mask bugs; forbid DoubleSided=true to hide flipped normals and forbid global PreciseConvexDecomposition.
+    - Always return exact Studio Import 3D settings (ScaleUnit, MergeMeshes, Rig) alongside every exported file.
+    - Write Blender 4.1+ safe bpy (no mesh.use_auto_smooth; use Blender 4.0+ Principled BSDF socket names).
+
+limits: # spec|hard_limit|recommended|notes
+  - tris_per_mesh|20000|prop 300-1500, hero 2k-8k, landmark <15k|exceeding rejects import; decimate or split MeshParts; UGC accessories ~4k
+  - texture_res|4096x4096|5stud 256, 10stud 512, 20stud 1024|Studio auto-streams mipmaps; smaller saves VRAM
+  - uv_sets|1 per mesh|1|extra UV sets ignored; keep UVs in 0..1; overlaps allowed; pad islands 8-16px
+  - materials|1 per MeshPart|1 atlas or trim sheet|multi-material mesh auto-splits into multiple MeshParts on import
+  - geometry|watertight manifold vol>0|quads while editing, triangulate at export|no N-gons, no open backfaces, no zero thickness
+  - bone_weights|4 per vertex|<=4 normalized|run Limit Total (4) + Normalize All; 0 weights on Root bone
+  - anim_tracks|1 per file|1 Action per export|export separate FBX/GLB per animation
+  - normal_map|OpenGL Tangent +Y|RGB 24-bit|DirectX -Y inverts shading -> invert Green channel (1 - G)
+  - pbr_maps|Color,Normal,Rough,Metal,Emissive|Color/Norm 24b, Rough/Metal/Emis 8b gray|procedural Blender nodes NEVER export -> bake to PNG
+
+formats: # fmt|best_for|pros|caveats
+  - glb|static props, PBR assets, AI meshes|single binary; native metallic-roughness PBR; real meter scale|Studio wraps each mesh in extra nested Model and adds extra Models for inner/outer cages (delete extras)
+  - fbx|R15/custom rigs, anims, layered cages, clean tree|flat MeshPart hierarchy; mature rigging/skinning|legacy Phong material drops PBR maps; needs Copy+Embed, FBX Unit Scale, Add Leaf Bones OFF
+  - obj|untextured greybox only|simple static geo|no PBR, no rigs, no vertex colors, fragile external .mtl -> avoid in production
+
+export_pipeline:
+  order:
+    - 1 Duplicate backup; apply modifiers except Armature (convert Geometry Nodes).
+    - 2 Fix negative scale; Object Mode -> Apply Rotation & Scale so scale=(1,1,1).
+    - 3 Edit Mode -> Select All -> Merge by Distance -> Recalculate Normals Outside (MUST run after Apply Scale).
+    - 4 Check Face Orientation (blue out, red in); repair non-manifold or zero-area faces.
+    - 5 Shading -> Blender >=4.1 use Smooth by Angle modifier or shade_smooth_by_angle(); add Weighted Normal for hard-surface.
+    - 6 Add Triangulate modifier with keep_custom_normals=True so Studio shading matches Blender.
+    - 7 UV -> verify single UVMap in 0..1, uniform texel density, 8-16px margin; remove unused UV/Color attributes.
+    - 8 Materials -> bake procedural nodes (Noise, ColorRamp, Mix) to PNGs wired directly into Principled BSDF.
+    - 9 Rig (if skinned) -> use official Roblox R15 template; Root at (0,0,0) with 0 weights; freeze bone transforms; limit 4 weights + normalize.
+    - 10 Pivot -> bottom-center for props, 0.28m grid corner for modular kits, world (0,0,0) for rigs.
+  blender_fbx:
+    path_mode: COPY
+    embed_textures: true
+    apply_scale_options: FBX_SCALE_UNITS
+    axis_forward: -Z
+    axis_up: Y
+    use_mesh_modifiers: true
+    mesh_smooth_type: FACE
+    add_leaf_bones: false
+    bake_anim: false # true ONLY for single animation export
+  blender_glb:
+    export_format: GLB
+    export_yup: true
+    export_apply: true
+    export_texcoords: true
+    export_normals: true
+    export_materials: EXPORT
+    export_image_format: AUTO
+    export_animations: false # true ONLY for single animation export
+  studio_import3d:
+    path: File -> Import 3D
+    scale_unit: match Blender unit (Meter->Meter, CM->CM, Studs->Studs; mismatch causes ~3.57x scale error)
+    merge_meshes: false for rigs and modular kits | true for single static prop
+    reimport_beta_caveats: updates meshes and SurfaceAppearance only; does NOT update Bones, Attachments, Motor6Ds, Animations, or custom MeshPart pivots
+
+errors: # symptom|cause|fix
+  - inside-out faces in Studio|negative object scale or unapplied transform flips winding|Apply Scale first -> Recalculate Normals Outside -> re-export; never use DoubleSided=true
+  - gray or missing textures|unbaked procedural nodes OR unembedded textures OR FBX PBR drop|bake to PNG -> plug directly into Principled BSDF -> export GLB or FBX (COPY+Embed) -> verify SurfaceAppearance
+  - wrong size 3.57x or 100x|stud (0.28m) vs meter/cm unit mismatch|set FBX_SCALE_UNITS and match Studio Import3D ScaleUnit; never rescale rigged characters in Studio
+  - mesh rejected on import|tri count >20000 (sculpt, subsurf, AI mesh)|retopo/decimate or split MeshParts; bake high-poly detail into OpenGL NormalMap
+  - blotchy or faceted shading|N-gons, missing custom normals, or unapplied triangulation|Smooth by Angle + Weighted Normal + Triangulate (keep_custom_normals=True)
+  - inverted bump lighting|DirectX (-Y) normal map used instead of OpenGL (+Y)|invert Green channel (1 - G)
+  - invisible walls or floating|Default/Hull collision fills doorways, arches, or caves|use invisible anchored Box Parts as collision proxies (best) or PreciseConvexDecomposition sparingly; inspect via ShowDecompositionGeometry
+  - rig explodes or crumples|unfrozen bone transforms, >4 weights, Root weighted, or Leaf Bones ON|freeze transforms, Root@(0,0,0) with 0 weight, Limit Total 4 + Normalize, add_leaf_bones=False
+  - mesh splits unexpectedly|multiple materials assigned to one mesh|atlas textures into 1 material if single MeshPart is needed
+  - dark halo on alpha or tint|premultiplied alpha in ColorMap|export straight alpha PNG; keep RGB intact in transparent regions for AlphaMode.TintMask
+  - texture seams bleed at distance|UV island padding too tight for mipmaps|set UV margin >=8-16px (for 1024-2048px maps) and hide seams in crevices
+  - bpy AttributeError use_auto_smooth|removed in Blender 4.1+|use bpy.ops.object.shade_smooth_by_angle() or Smooth by Angle modifier
+  - bpy KeyError Principled BSDF|socket renames in Blender 4.0+|Specular -> Specular IOR Level; Subsurface -> Subsurface Weight; Transmission -> Transmission Weight; Emission -> Emission Color
+  - extra nested Models in Explorer|glTF/GLB importer wraps meshes and cage nodes|use FBX for flat hierarchy or run Luau post-import flattener
+
+optimization:
+  render_fidelity:
+    Performance: deco, foliage, clouds, distant clutter (aggressive LOD)
+    Automatic: standard props and gameplay assets
+    Precise: critical landmarks and hero silhouettes only
+  collision_fidelity:
+    Box: purely decorative/walk-through meshes (+CanCollide=false, CanTouch=false, CanQuery=false)
+    Hull: solid convex props (crates, rocks, barrels)
+    Default: mild concavity
+    PreciseConvexDecomposition: rare walkable concave meshes only (high CPU; never global)
+    ProxyParts: invisible anchored Parts for interiors, stairs, tunnels, arches (fastest + cleanest physics)
+  memory_and_drawcalls:
+    - Reuse identical MeshId and TextureId across duplicates for GPU instancing.
+    - Share trim sheets and texture atlases across environment kits.
+    - Author grayscale ColorMap + SurfaceAppearance.AlphaMode=TintMask + SurfaceAppearance.Color for zero-VRAM color variants.
+    - Bake subtle AO into ColorMap; avoid CSG Unions for detailed art (use Blender MeshParts).
+  ai_quality_rules:
+    - Block out low-poly silhouette against 1.4m (5 stud) R15 reference scale before adding detail.
+    - Run automated pre-export validator (below) before writing any .glb or .fbx.
+    - For dense AI/sculpt meshes -> decimate/quad-remesh -> unwrap (margin 0.02) -> bake Albedo+Normal(OpenGL)+Roughness -> export GLB.
+    - Flatten unsupported Blender 4.x/5.x Principled BSDF features (Thin Wall, Sheen, Coat, Subsurface) into Roblox 5 PBR maps only.
+
+code:
+  bpy_validate_export: |
+    import bpy, math
+
+    def export_roblox(filepath, fmt='GLB', max_tris=20000, angle_deg=35.0, anim=False):
+        objs = [o for o in bpy.context.selected_objects if o.type == 'MESH']
+        assert objs, "Select >=1 mesh"
+        bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+        for o in objs:
+            bpy.context.view_layer.objects.active = o
+            bpy.ops.object.mode_set(mode='EDIT')
+            bpy.ops.mesh.select_all(action='SELECT')
+            bpy.ops.mesh.normals_make_consistent(inside=False)
+            bpy.ops.object.mode_set(mode='OBJECT')
+            if bpy.app.version >= (4, 1, 0):
+                bpy.ops.object.shade_smooth_by_angle(angle=math.radians(angle_deg))
+            else:
+                bpy.ops.object.shade_smooth()
+                o.data.use_auto_smooth = True
+                o.data.auto_smooth_angle = math.radians(angle_deg)
+            if 'TRI_RBX' not in o.modifiers:
+                m = o.modifiers.new('TRI_RBX', 'TRIANGULATE')
+                m.keep_custom_normals = True
+            if o.vertex_groups:
+                bpy.ops.object.vertex_group_limit_total(group_select_mode='ALL', limit=4)
+                bpy.ops.object.vertex_group_normalize_all(group_select_mode='ALL', lock_active=False)
+            deps = bpy.context.evaluated_depsgraph_get()
+            ev = o.evaluated_get(deps).to_mesh()
+            ev.calc_loop_triangles()
+            tris = len(ev.loop_triangles)
+            o.evaluated_get(deps).to_mesh_clear()
+            assert tris <= max_tris, f"{o.name}: {tris} tris > {max_tris}"
+            assert len(o.data.uv_layers) <= 1, f"{o.name}: >1 UV set"
+            if len(o.data.materials) > 1:
+                print(f"WARN {o.name}: {len(o.data.materials)} mats -> splits in Studio")
+        if fmt == 'GLB':
+            bpy.ops.export_scene.gltf(
+                filepath=filepath, export_format='GLB', use_selection=True,
+                export_yup=True, export_apply=True, export_animations=anim
+            )
+        else:
+            bpy.ops.export_scene.fbx(
+                filepath=filepath, use_selection=True, path_mode='COPY',
+                embed_textures=True, apply_scale_options='FBX_SCALE_UNITS',
+                axis_forward='-Z', axis_up='Y', use_mesh_modifiers=True,
+                mesh_smooth_type='FACE', add_leaf_bones=False, bake_anim=anim
+            )
+
+  luau_post_import: |
+    -- Run in Studio Command Bar with imported Model(s) selected
+    local Selection = game:GetService("Selection")
+    local function optimize(root, isDeco, flattenGltf)
+        for _, d in ipairs(root:GetDescendants()) do
+            if flattenGltf and d:IsA("Model") and #d:GetChildren() == 1 and d:GetChildren()[1]:IsA("MeshPart") then
+                local mp = d:GetChildren()[1]
+                mp.Parent = d.Parent
+                d:Destroy()
+                d = mp
+            end
+            if d:IsA("MeshPart") then
+                d.DoubleSided = false -- fix inverted normals in Blender
+                if isDeco then
+                    d.CollisionFidelity = Enum.CollisionFidelity.Box
+                    d.RenderFidelity = Enum.RenderFidelity.Performance
+                    d.CanCollide, d.CanTouch, d.CanQuery = false, false, false
+                else
+                    d.RenderFidelity = Enum.RenderFidelity.Automatic
+                    if d.CollisionFidelity == Enum.CollisionFidelity.PreciseConvexDecomposition then
+                        warn("Heavy collision:", d:GetFullName())
+                    end
+                end
+            end
+        end
+    end
+    for _, inst in ipairs(Selection:Get()) do optimize(inst, false, true) end
